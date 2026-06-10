@@ -1,1 +1,270 @@
 
+2. Integrate Consul with this nomad cluster
+Enable ACL token - restrict access to nomad UI and CLI only via Access tokens
+
+
+
+STEP 1 — Install Consul on all 3 nodes
+
+On ALL THREE NODES run:
+
+sudo apt update
+sudo apt install -y wget gpg
+wget -O- https://apt.releases.hashicorp.com/gpg | \
+gpg --dearmor | \
+sudo tee /usr/share/keyrings/hashicorp-archive-keyring.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com noble main" | \
+sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt update
+sudo apt install -y consul
+consul version
+
+
+STEP 2 — Create Consul config
+
+on all the 3nodes
+
+sudo nano /etc/consul.d/consul.hcl
+
+Paste this:
+
+Node 1
+datacenter = "dc1"
+data_dir = "/opt/consul"
+
+bind_addr = "0.0.0.0"
+client_addr = "0.0.0.0"
+
+server = true
+bootstrap_expect = 3
+
+retry_join = [
+  "172.31.4.101",
+  "172.31.5.251",
+  "172.31.10.174"
+]
+
+ui_config {
+  enabled = true
+}
+
+Node 2 
+
+Same file.
+
+Node 3 
+
+Same file.
+
+Validate
+sudo consul validate /etc/consul.d/
+
+
+STEP 3 — Start Consul
+
+On ALL NODES:
+
+sudo systemctl enable consul
+sudo systemctl restart consul
+
+Check:
+
+sudo systemctl status consul
+
+
+STEP 4 — Verify Consul cluster
+
+From any node:
+
+consul members
+
+
+STEP 5 — Open Consul UI
+
+Consul UI port:
+
+8500
+
+Open in browser:
+
+http://<PUBLIC-IP>:8500
+
+
+STEP 6 — Integrate Nomad with Consul
+
+NOW edit Nomad config on all nodes:
+
+sudo nano /etc/nomad.d/nomad.hcl
+
+Add this block at bottom:
+
+consul {
+  address = "127.0.0.1:8500"
+}
+
+Save.
+
+
+STEP 7 — Restart Nomad
+
+On all nodes:
+
+sudo systemctl restart nomad
+
+Verify:
+
+nomad server members
+nomad node status
+
+
+STEP 8 — Update your Nomad job with service registration
+
+Edit:
+
+nano nginx.nomad
+
+Update task group:
+
+job "my-job1" {
+  datacenters = ["dc1"]
+  type = "service"
+
+  group "group-job1" {
+
+    count = 1
+
+    network {
+      port "http" {
+        to = 80
+      }
+    }
+
+    service {
+      name = "nginx-service"
+      port = "http"
+
+      check {
+        type     = "http"
+        path     = "/"
+        interval = "10s"
+        timeout  = "2s"
+      }
+    }
+
+    task "job1-nginx-task" {
+
+      driver = "docker"
+
+      config {
+        image = "nginx:alpine"
+        ports = ["http"]
+      }
+
+      resources {
+        cpu    = 200
+        memory = 128
+      }
+    }
+  }
+}
+
+STEP 9 — Re-run job
+nomad job run nginx.nomad
+STEP 10 — Verify Consul registration
+
+Now run:
+
+consul catalog services
+
+You should see:
+
+consul
+nginx-service
+nomad
+
+Then:
+
+consul catalog nodes -service nginx-service
+
+This proves:
+
+Nomad deployed workload
+Consul discovered workload
+Health checks working
+Integration successful
+
+THEN move to:
+
+Nomad ACL
+Token authentication
+Securing UI + CLI access.
+
+Step 1 — Enable ACL in Nomad config
+
+On ALL 3 nodes:
+
+Edit:
+
+sudo nano /etc/nomad.d/nomad.hcl
+
+Add this block at the bottom:
+
+acl {
+  enabled = true
+}
+
+Step 2 — Restart Nomad on ALL nodes
+sudo systemctl restart nomad
+Step 3 — Bootstrap ACL system
+
+Run ONLY ON LEADER NODE.
+
+Your leader currently is:
+
+172.31.5.251
+
+Run:
+
+nomad acl bootstrap
+
+You will get output like:
+
+Accessor ID  = xxxxx
+Secret ID    = yyyyyyyyyyyyy
+Name         = Bootstrap Token
+Type         = management
+
+VERY IMPORTANT:
+Save the Secret ID.
+
+That is your admin token.
+
+Step 4 — Export token in shell
+export NOMAD_TOKEN="YOUR_SECRET_ID"
+
+Now try:
+
+nomad server members
+
+Works.
+
+Open a NEW terminal without token:
+
+nomad server members
+
+You should get permission denied.
+
+That confirms ACL is working.
+
+
+Step 5 — Verify UI protection
+
+Open:
+
+http://<PUBLIC-IP>:4646
+
+Now UI should ask for token/login.
+
+Paste the Secret ID token.
+
+Then access is granted.
